@@ -69,6 +69,13 @@ Additions in 1.6 (reading attachments, backward compatible; wizard-mail#32):
 - `mail_attachment` (`account?`, `id`, `part`) answers `attachment` {`name`, `mime`, `size`, `base64`} (standard base64) with one file's bytes, for Wizard Mail to show a picture or save a file. At most 25 MB (bigger: 413 `attachment_too_big`); an unknown `part` is 404 `not_found`. **Owner only**: an agent is refused with 403 `owner_only` (agents read mail as text), and the tool is not offered on MCP or in an agent's tool list.
 - A source before 1.6 answers `mail_attachment` with 404; Mail then says to update the source app.
 
+Additions in 1.7 (reminders, backward compatible; humanitylabs-org/wizard-os#1198):
+- Every listed event carries `reminders`: the minutes before its start at which the owner wants a pop-up (sorted, at
+  most 5, 0-40320). Google: the event's own pop-up reminders, or the calendar's default reminders when the event uses
+  them. Microsoft: `[reminderMinutesBeforeStart]` when `isReminderOn`, else `[]`. `[]` means the owner turned the
+  reminder off for this event; `null` or absent (a source before 1.7) means unknown, and Calendar uses its own default.
+- Calendar (switch `reminders`) posts a phone notification through the Notifications app at those times.
+
 Message summary: `id`, `thread_id`, `from` {name, email}, `to[]`, `cc[]`, `subject`, `date` (ISO 8601), `snippet`,
 `unread`, `labels[]`.
 
@@ -76,7 +83,7 @@ Event: `id`, `calendar_id`, `title`, `start`/`end` (`{date}` for all-day, else `
 `location`, `description`, `attendees[]` {email, name, response, self, organizer}, `organizer`, `is_organizer`,
 `my_response` (`none` | `accepted` | `declined` | `tentative` | `organizer`), `status`, `link`, `recurring`,
 `online_meeting`, `by_agent` (true when an agent added or last changed the event through this source, also via an
-approved suggestion; absent or false otherwise, and an owner edit from a front end clears it), `series_id` (1.5).
+approved suggestion; absent or false otherwise, and an owner edit from a front end clears it), `series_id` (1.5), `reminders` (1.7).
 
 Times in: a date (`2026-11-04`) for all-day, an RFC 3339 time with offset, or a local time plus `time_zone` (IANA).
 
