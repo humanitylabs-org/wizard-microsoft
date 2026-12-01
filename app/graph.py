@@ -463,7 +463,18 @@ def _event(e, calendar):
             'recurring': e.get('type') in ('occurrence', 'exception', 'seriesMaster'),
             'online_meeting': ((e.get('onlineMeeting') or {}).get('joinUrl')),
             'by_agent': _by(e) == 'agent',
-            'series_id': e.get('seriesMasterId') or (e.get('id') if e.get('type') == 'seriesMaster' else None)}
+            'series_id': e.get('seriesMasterId') or (e.get('id') if e.get('type') == 'seriesMaster' else None),
+            'reminders': _reminders(e)}
+
+
+def _reminders(e):
+    """Contract 1.7: [minutes before start] when the event's reminder is on, [] when off, None when Graph didn't say."""
+    if 'isReminderOn' not in e:
+        return None
+    minutes = e.get('reminderMinutesBeforeStart')
+    if not e.get('isReminderOn') or not isinstance(minutes, int) or isinstance(minutes, bool) or not 0 <= minutes <= 40320:
+        return []
+    return [minutes]
 
 
 def _by(e):
