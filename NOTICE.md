@@ -1,6 +1,6 @@
 # Source and license notice
 
-Microsoft for Wizard, by Humanity Labs. GPL-3.0-only (see LICENSE); no warranty.
+Microsoft for Wizard, by Humanity Labs. MIT (see LICENSE); no warranty.
 
 - Started from Wizard App Manager's `hello-wizard` template (first-party Humanity Labs code). The canonical Wizard OS style
   snapshot (`web/wizard-tokens.css`, `web/wizard-ui.css`, `web/wizard-sheet.js`, `web/boot.js`) is pinned by
