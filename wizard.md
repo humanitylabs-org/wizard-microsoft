@@ -7,7 +7,7 @@ category: system
 version: 0.4.3
 summary: Connect Outlook mail and calendar. Quick connect through Composio, or your own Microsoft app; several accounts.
 tags: [communication, productivity]
-license: GPL-3.0-only
+license: MIT
 source: https://github.com/oscarhenrycollins/wizard-microsoft
 runtime:
   kind: runtipi
