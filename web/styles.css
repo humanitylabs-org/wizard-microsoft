@@ -11,6 +11,10 @@
 .mark svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 a.wz-button { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 .wz-button.small { min-height: 34px; padding: 4px 12px; font-size: var(--wz-text-sm, .8125rem); }
+/* Confirm pairs (wizard-ux#3012): the kit's .dismiss for the standalone page (wizard-ui.css stays the vendored kit copy). */
+.wz-button.dismiss { background: none; color: var(--ink-2); border: 1px solid transparent; }
+.wz-button.dismiss:is(:hover, :active) { background: var(--fill); color: var(--ink); }
+.wz-button.dismiss:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .wz-button.danger { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent); }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .wz-chip.linkish { text-decoration: none; color: var(--accent); min-height: 32px; }
