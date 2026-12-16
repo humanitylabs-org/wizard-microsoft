@@ -262,7 +262,7 @@
     const again = link(first ? 'Open the sign-in window ↗' : 'Open the window again ↗', go, first ? 'wz-button' : 'wz-button secondary');
     again.addEventListener('click', e => { if (!framed()) { e.preventDefault(); const t = window.open(go, '_blank'); if (t) { t.opener = null; pollFlow(flow, go, t, out); } } });
     openSheet(first ? 'Connect Microsoft' : 'Finish in the new window', el('p', text, 'muted'), '', first ? '' : el('div', null, 'spinner', { 'aria-hidden': 'true' }),
-      actionsOf(again, button('Cancel', () => { stopPolling(); api('api/quick/flow/cancel', { flow }).catch(() => {}); if (tab && !tab.closed) tab.close(); sheetClose(); }, 'wz-button secondary')));
+      actionsOf(again, button('Cancel', () => { stopPolling(); api('api/quick/flow/cancel', { flow }).catch(() => {}); if (tab && !tab.closed) tab.close(); sheetClose(); }, 'wz-button dismiss')));
   }
   function framed() { return window.top !== window; }
   function pollFlow(flow, go, tab, out) {
@@ -356,7 +356,7 @@
   sheet.addEventListener('close', stopPolling);
   function waitSheet(text, body, url, opened) {
     openSheet(text, el('p', body, 'muted'), el('div', null, 'spinner', { 'aria-hidden': 'true' }),
-      actionsOf(link(opened ? 'Open the page again ↗' : 'Open the page ↗', url, opened ? 'wz-button secondary' : 'wz-button'), button('Cancel', sheetClose, 'wz-button secondary')));
+      actionsOf(link(opened ? 'Open the page again ↗' : 'Open the page ↗', url, opened ? 'wz-button secondary' : 'wz-button'), button('Cancel', sheetClose, 'wz-button dismiss')));
   }
   function poll(path) {
     stopPolling();
