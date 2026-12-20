@@ -751,7 +751,9 @@ class Service:
                 'calendar_access': self.access.calendar_agent_view(),
                 'accounts': [{'email': a['email'], 'label': a.get('label', ''), 'status': a['status'],
                               'via': 'composio' if a['via'] == 'composio' else 'own-app', 'services': a['services']} for a in accounts],
-                'contract': graph.CONTRACT, 'tools': self.access.visible_tools('agent:main', sorted(graph.TOOLS) + ['calendar_suggestions']), 'app_link': '/wizard-os-home/?open=wizard-microsoft'}
+                'contract': graph.CONTRACT, 'tools': self.access.visible_tools('agent:main', sorted(graph.TOOLS) + ['calendar_suggestions']), 'app_link': '/wizard-os-home/?open=wizard-microsoft',
+                # Contract 1.9 (wizard-calendar#111): what Calendar may offer on these events.
+                'mail_calendar': {'contract': graph.CONTRACT, 'features': list(graph.FEATURES)}}
 
     def connection(self):
         accounts = list(self.state['accounts'].values())
