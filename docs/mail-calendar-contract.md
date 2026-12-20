@@ -93,7 +93,8 @@ Additions in 1.9 (event details, backward compatible; humanitylabs-org/wizard-ca
 - Microsoft: `busy` is `showAs` free/busy; `visibility` is `sensitivity` (default and public are both `normal`);
   one reminder per event (`reminders_one`; `"default"` = 15 minutes); `add_meet` uses the calendar's own online meeting
   kind (Teams on work accounts, Skype on personal ones); Outlook's colours are categories, so `color` is not offered;
-  `end_time_zone` is accepted but not listed, since events here read back in UTC.
+  `end_time_zone` is listed: events read back in UTC name the zones they were made in (Outlook's Windows zone names
+  mapped to IANA with CLDR's table; a custom zone reads as none, so it shows in the reader's own zone).
 
 Additions in 1.10 (repeats written; humanitylabs-org/wizard-calendar#111):
 - `calendar_create_event` and `calendar_update_event` take `recurrence`: a list with one RRULE (FREQ DAILY / WEEKLY /
