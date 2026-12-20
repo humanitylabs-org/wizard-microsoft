@@ -464,7 +464,11 @@ def _event(e, calendar):
             'online_meeting': ((e.get('onlineMeeting') or {}).get('joinUrl')),
             'by_agent': _by(e) == 'agent',
             'series_id': e.get('seriesMasterId') or (e.get('id') if e.get('type') == 'seriesMaster' else None),
-            'reminders': _reminders(e)}
+            'reminders': _reminders(e),
+            # Contract 1.9 (wizard-calendar#111): Busy / Free and visibility. Outlook's event colours are categories,
+            # which this app does not write, so color stays "" (the calendar's colour).
+            'color': '', 'busy': e.get('showAs') != 'free',
+            'visibility': 'private' if e.get('sensitivity') in ('private', 'confidential', 'personal') else 'default'}
 
 
 def _reminders(e):
@@ -513,7 +517,8 @@ def _zoned(value, name):
 
 
 def _time(args, name, required):
-    value, zone = args.get(name), args.get('time_zone')
+    # Contract 1.9: end_time_zone lets an event end in another zone (a flight from Bangkok to Tokyo).
+    value, zone = args.get(name), (args.get('end_time_zone') or args.get('time_zone')) if name == 'end' else args.get('time_zone')
     if value in (None, '') and not required:
         return None
     if isinstance(value, str) and re.fullmatch(DATE, value):
@@ -523,6 +528,62 @@ def _time(args, name, required):
     if isinstance(value, str) and re.fullmatch(DATETIME, value) and isinstance(zone, str) and re.fullmatch(r'[A-Za-z_+\-/0-9 ]{1,64}', zone):
         return {'dateTime': value, 'timeZone': zone}, False
     raise BadArgs(f'{name} must be a date (2026-11-03), a time with offset (2026-11-03T10:00:00+07:00), or a local time plus time_zone.')
+
+
+# Contract 1.9 (wizard-calendar#111): Busy / Free, visibility, the event's reminder and a Teams (online) meeting.
+# Outlook keeps one reminder per event, so `reminders` takes at most one time here (feature reminders_one).
+# end_time_zone is accepted but not listed: events here read back in UTC, so Calendar keeps its own zone for them.
+FEATURES = ['busy', 'visibility', 'reminders', 'reminders_one', 'meet']
+VISIBILITY = {'default': 'normal', 'public': 'normal', 'private': 'private'}
+
+
+def _details(args):
+    body = {}
+    busy = args.get('busy')
+    if busy is not None:
+        if not isinstance(busy, bool):
+            raise BadArgs('busy must be true (Busy) or false (Free).')
+        body['showAs'] = 'busy' if busy else 'free'
+    visibility = args.get('visibility')
+    if visibility is not None:
+        if visibility not in VISIBILITY:
+            raise BadArgs('visibility must be default, public or private.')
+        body['sensitivity'] = VISIBILITY[visibility]
+    reminders = args.get('reminders')
+    if reminders is not None:
+        if reminders == 'default':
+            body.update(isReminderOn=True, reminderMinutesBeforeStart=15)
+        elif reminders == []:
+            body['isReminderOn'] = False
+        elif (isinstance(reminders, list) and len(reminders) == 1 and isinstance(reminders[0], int)
+              and not isinstance(reminders[0], bool) and 0 <= reminders[0] <= 40320):
+            body.update(isReminderOn=True, reminderMinutesBeforeStart=reminders[0])
+        else:
+            raise BadArgs('reminders must be "default", [] (none) or one time in minutes before the start (0 to 40320): Outlook keeps one reminder per event.')
+    meet = args.get('add_meet')
+    if meet is not None and not isinstance(meet, bool):
+        raise BadArgs('add_meet must be true or false.')
+    if meet:
+        body['isOnlineMeeting'] = True
+    if args.get('color') not in (None, ''):
+        raise BadArgs('Outlook event colours are categories; this app does not set them.')
+    return body
+
+
+def _meeting_provider(call, base):
+    """The online meeting kind this calendar allows (Teams for work accounts, Skype on personal ones)."""
+    cal = call('GET', f'{base}/calendar' if base.endswith('/me') else base, {'$select': 'allowedOnlineMeetingProviders,defaultOnlineMeetingProvider'}, None, UTC)
+    allowed = [p for p in cal.get('allowedOnlineMeetingProviders') or [] if p and p != 'unknown']
+    if not allowed:
+        raise BadArgs('This Outlook calendar cannot add online meetings.')
+    default = cal.get('defaultOnlineMeetingProvider')
+    return default if default in allowed else ('teamsForBusiness' if 'teamsForBusiness' in allowed else allowed[0])
+
+
+def _with_meeting(call, base, body):
+    if body.get('isOnlineMeeting'):
+        body['onlineMeetingProvider'] = _meeting_provider(call, base)
+    return body
 
 
 def _event_body(args, creating):
@@ -545,6 +606,7 @@ def _event_body(args, creating):
         body['location'] = {'displayName': text(args, 'location', 500, required=False, default='')}
     if args.get('attendees') is not None:
         body['attendees'] = [{'emailAddress': {'address': a}, 'type': 'required'} for a in addresses(args.get('attendees'), 'attendees')]
+    body.update(_details(args))
     if not creating and not body:
         raise BadArgs('Nothing to change.')
     return body
@@ -569,7 +631,7 @@ def calendar_list_events(call, args):
 def calendar_create_event(call, args, by=None):
     """`by` is who asked ("agent" or "owner", set by the service, never by the caller's arguments)."""
     base, calendar = _base(args)
-    created = call('POST', f'{base}/events', None, _mark(_event_body(args, True), by), UTC)
+    created = call('POST', f'{base}/events', None, _mark(_with_meeting(call, base, _event_body(args, True)), by), UTC)
     return {'created': True, 'event': _event(_stamped(created, by), calendar)}
 
 
@@ -613,7 +675,7 @@ def _update_series(call, calendar, event, args, by):
         raise BadArgs('Nothing to change: give shift_start_minutes and/or shift_end_minutes.')
     if any(args.get(name) is not None for name in ('start', 'end')):
         raise BadArgs('With scope series, move the series with shift_start_minutes / shift_end_minutes, not start / end.')
-    extra = _event_body({k: v for k, v in args.items() if k not in ('start', 'end', 'time_zone')}, False) \
+    extra = _event_body({k: v for k, v in args.items() if k not in ('start', 'end', 'time_zone', 'end_time_zone')}, False) \
         if any(args.get(k) is not None for k in ('title', 'description', 'location', 'attendees')) else {}
     item = call('GET', f'{GRAPH}/me/events/{event}', {'$select': 'id,type,seriesMasterId'}, None, UTC)
     master_id = item.get('seriesMasterId') or (item.get('id') if item.get('type') == 'seriesMaster' else None)
@@ -654,7 +716,7 @@ def calendar_update_event(call, args, by=None):
         return _update_series(call, calendar, event, args, by)
     if any(args.get(name) is not None for name in ('shift_start_minutes', 'shift_end_minutes')):
         raise BadArgs('shift_start_minutes / shift_end_minutes need scope series.')
-    updated = call('PATCH', f'{GRAPH}/me/events/{event}', None, _mark(_event_body(args, False), by), UTC)
+    updated = call('PATCH', f'{GRAPH}/me/events/{event}', None, _mark(_with_meeting(call, f'{GRAPH}/me', _event_body(args, False)), by), UTC)
     return {'updated': True, 'event': _event(_stamped(updated, by), calendar)}
 
 
@@ -722,6 +784,14 @@ DRAFT_FILE_PROPS = {
     'attachments_from': {'type': 'string', 'description': 'Message id whose attachments are copied in (forwarding).'},
 }
 
+_DETAILS = {'busy': {'type': 'boolean', 'description': 'true: Busy (default); false: Free.'},
+            'visibility': {'type': 'string', 'enum': list(VISIBILITY), 'description': 'private hides the details from people who share the calendar; public is the same as default in Outlook.'},
+            'reminders': {'description': '"default" (15 minutes before), [] (no reminder) or one time in minutes before the start: Outlook keeps one reminder per event.',
+                          'oneOf': [{'type': 'string', 'enum': ['default']},
+                                    {'type': 'array', 'maxItems': 1, 'items': {'type': 'integer', 'minimum': 0, 'maximum': 40320}}]},
+            'add_meet': {'type': 'boolean', 'description': 'true: make it an online meeting (Teams, or Skype on personal accounts) with a join link.'},
+            'end_time_zone': {'type': 'string', 'description': 'IANA zone of a local end time when it differs from time_zone (e.g. a flight ending in Asia/Tokyo).'}}
+
 SCHEMAS = [
     ('mail_search', 'Search the owner\'s mail. Returns sender, subject, date, a short preview and unread state per message.' + _UNTRUSTED_NOTE,
      True, _schema([], account=_ACCOUNT, query={'type': 'string', 'description': 'Search words; the provider\'s search syntax works (e.g. from:anna, subject:invoice).'},
@@ -750,10 +820,10 @@ SCHEMAS = [
     ('calendar_create_event', 'Add an event (guests get an invitation). At the owner\'s default (Suggest only) this only saves a suggestion the owner approves in Calendar.',
      False, _schema(['title', 'start', 'end'], account=_ACCOUNT, calendar_id=_CAL, title={'type': 'string'}, start=_TIME, end=_TIME,
                     time_zone={'type': 'string', 'description': 'IANA zone, e.g. Asia/Bangkok, for local times.'},
-                    location={'type': 'string'}, description={'type': 'string'}, attendees=_ADDR)),
+                    location={'type': 'string'}, description={'type': 'string'}, attendees=_ADDR, **_DETAILS)),
     ('calendar_update_event', 'Change an event (only the fields you pass; guests are told). At the owner\'s default (Suggest only) this only saves a suggestion the owner approves in Calendar.',
      False, _schema(['id'], account=_ACCOUNT, calendar_id=_CAL, id={'type': 'string'}, title={'type': 'string'}, start=_TIME, end=_TIME,
-                    time_zone={'type': 'string'}, location={'type': 'string'}, description={'type': 'string'}, attendees=_ADDR,
+                    time_zone={'type': 'string'}, location={'type': 'string'}, description={'type': 'string'}, attendees=_ADDR, **_DETAILS,
                     scope={'type': 'string', 'enum': ['occurrence', 'series'],
                            'description': 'series: change every repeat of a repeating event (id may be one repeat or its series_id). '
                                           'Move it with shift_start_minutes / shift_end_minutes instead of start / end.'},

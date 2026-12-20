@@ -76,6 +76,25 @@ Additions in 1.7 (reminders, backward compatible; humanitylabs-org/wizard-os#119
   reminder off for this event; `null` or absent (a source before 1.7) means unknown, and Calendar uses its own default.
 - Calendar (switch `reminders`) posts a phone notification through the Notifications app at those times.
 
+Additions in 1.8 (guests' mail, backward compatible; humanitylabs-org/wizard-calendar#111):
+- `calendar_create_event`, `calendar_update_event` and `calendar_delete_event` take `send_updates`: `all` (the default)
+  or `none` (no guest gets mail). `GET /v1/status` lists `mail_calendar.features`; a source that honours the choice
+  names `send_updates` there. Microsoft Graph has no such switch (Outlook always tells guests), so this app does not.
+
+Additions in 1.9 (event details, backward compatible; humanitylabs-org/wizard-calendar#111):
+- Events carry `color` (the source's event colour id, `""` = the calendar's colour), `busy` (true = Busy, false = Free)
+  and `visibility` (`default`, `public` or `private`).
+- `calendar_create_event` and `calendar_update_event` (not `scope: series`) take `color`, `busy`, `visibility`,
+  `reminders` (`"default"`, `[]` = none, or minutes before the start), `add_meet: true` (an online meeting with a join
+  link, read back as `online_meeting`) and `end_time_zone` (the IANA zone of a local `end` when it differs from
+  `time_zone`). Fields left out stay as they are.
+- `GET /v1/status` `mail_calendar.features` names each one a source supports: `color`, `busy`, `visibility`,
+  `reminders`, `meet`, `end_time_zone`, and `reminders_one` when an event keeps only one reminder.
+- Microsoft: `busy` is `showAs` free/busy; `visibility` is `sensitivity` (default and public are both `normal`);
+  one reminder per event (`reminders_one`; `"default"` = 15 minutes); `add_meet` uses the calendar's own online meeting
+  kind (Teams on work accounts, Skype on personal ones); Outlook's colours are categories, so `color` is not offered;
+  `end_time_zone` is accepted but not listed, since events here read back in UTC.
+
 Message summary: `id`, `thread_id`, `from` {name, email}, `to[]`, `cc[]`, `subject`, `date` (ISO 8601), `snippet`,
 `unread`, `labels[]`.
 
