@@ -674,6 +674,26 @@ def _pattern(rule, start):
     return {'pattern': pattern, 'range': rng}
 
 
+def _repeat_times(args, body):
+    """A repeating event's pattern counts in a named zone: a start sent with only an offset is turned into wall time in
+    `time_zone` (and the end in `end_time_zone`), never left in UTC, where the day could be another one."""
+    for name, zone_key in (('start', 'time_zone'), ('end', 'end_time_zone')):
+        value = args.get(name)
+        if not (isinstance(value, str) and re.fullmatch(ZONED, value)):
+            continue
+        zone = args.get(zone_key) or args.get('time_zone')
+        try:
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo(zone) if isinstance(zone, str) and re.fullmatch(r'[A-Za-z_]+(/[A-Za-z0-9_+\-]+){0,2}', zone) else None
+        except (ImportError, KeyError, ValueError):
+            tz = None
+        if tz is None:
+            raise BadArgs('A repeating event needs a local time plus time_zone (e.g. 2027-01-04T10:00 and Asia/Bangkok).')
+        moment = datetime.datetime.fromisoformat(value.replace('Z', '+00:00')).astimezone(tz)
+        body[name] = {'dateTime': moment.strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': zone}
+    return body
+
+
 def _recurrence_arg(args):
     value = args.get('recurrence')
     if value is None:
@@ -733,7 +753,7 @@ def calendar_create_event(call, args, by=None):
     body = _event_body(args, True)
     rule = _recurrence_arg(args)
     if rule:
-        body['recurrence'] = _pattern(rule[0], body['start'])
+        body['recurrence'] = _pattern(rule[0], _repeat_times(args, body)['start'])
     created = call('POST', f'{base}/events', None, _mark(_with_meeting(call, base, body), by), UTC)
     return {'created': True, 'event': _event(_stamped(created, by), calendar)}
 
@@ -828,8 +848,15 @@ def _update_series(call, calendar, event, args, by):
         moved = _moved_pattern(zones.get('recurrence'), (new_start.date() - start.date()).days) if rule is None else None
         if moved:
             body['recurrence'] = moved
-    if rule is not None:
-        body['recurrence'] = _pattern(rule[0], {'dateTime': new_start.strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': start_zone}) if rule else None
+    if rule:
+        body['recurrence'] = _pattern(rule[0], {'dateTime': new_start.strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': start_zone})
+    elif rule == []:
+        # Stop repeating: the series keeps only its first repeat (Graph keeps a series master; one occurrence is the
+        # nearest it has to a single event).
+        old = zones.get('recurrence') if isinstance(zones.get('recurrence'), dict) else {}
+        start_date = str((old.get('range') or {}).get('startDate') or new_start.date().isoformat())
+        body['recurrence'] = {'pattern': old.get('pattern') or {'type': 'daily', 'interval': 1},
+                              'range': {**(old.get('range') or {}), 'type': 'numbered', 'numberOfOccurrences': 1, 'startDate': start_date}}
     updated = call('PATCH', master_path, None, _mark(body, by), UTC)
     return {'updated': True, 'scope': 'series', 'series_id': master_id, 'event': _event(_stamped(updated, by), calendar)}
 
@@ -845,8 +872,8 @@ def calendar_update_event(call, args, by=None):
     if any(args.get(name) is not None for name in ('shift_start_minutes', 'shift_end_minutes')):
         raise BadArgs('shift_start_minutes / shift_end_minutes need scope series.')
     rule = _recurrence_arg(args)
-    fields = ('title', 'start', 'end', 'description', 'location', 'attendees', 'busy', 'visibility', 'reminders', 'add_meet', 'color')
-    body = _event_body(args, False) if rule is None or any(args.get(k) is not None for k in fields) else {}
+    plain = ('id', 'scope', 'calendar_id', 'account', 'recurrence', 'send_updates')
+    body = _event_body(args, False) if rule is None or any(v is not None for k, v in args.items() if k not in plain) else {}
     if rule is not None:
         # A single event starts repeating (contract 1.10); a repeat of a series changes its pattern only with scope series.
         if not rule:
@@ -854,7 +881,7 @@ def calendar_update_event(call, args, by=None):
         item = call('GET', f'{GRAPH}/me/events/{event}', {'$select': 'id,type,originalStartTimeZone'}, None, UTC)
         if item.get('type') != 'singleInstance':
             raise BadArgs('This event already repeats: change its repeat with scope series.')
-        start = body.get('start')
+        start = _repeat_times(args, body).get('start')
         if not start:
             zone = _series_zone(item.get('originalStartTimeZone'))
             start = call('GET', f'{GRAPH}/me/events/{event}', {'$select': 'id,start'}, None, {'Prefer': f'outlook.timezone="{zone}"'}).get('start') or {}

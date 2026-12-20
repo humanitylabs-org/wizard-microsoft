@@ -102,7 +102,8 @@ Additions in 1.10 (repeats written; humanitylabs-org/wizard-calendar#111):
   feature `recurrence`.
 - Microsoft: written as Graph's patternedRecurrence in the event's own start zone (daily, weekly on weekdays, monthly
   or yearly on a day or on one weekday of the month such as 2TU / -1FR); UNTIL becomes the last day in that zone. A rule
-  Graph can't hold (BYDAY with DAILY, several numbered weekdays) is refused.
+  Graph can't hold (BYDAY with DAILY, several numbered weekdays) is refused. A start sent with only an offset is turned
+  into wall time in `time_zone` (a repeat needs a named zone). `[]` keeps only the series' first repeat.
 
 Additions in 1.11 (a series to another day; humanitylabs-org/wizard-calendar#111):
 - With `scope: series`, `shift_start_minutes` / `shift_end_minutes` may move the series up to a week either way, also to

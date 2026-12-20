@@ -113,7 +113,19 @@ class Writes(unittest.TestCase):
         self.assertEqual(body['subject'], 'Standup')
         self.assertNotIn('start', body)
         graph.calendar_update_event(self.g, {'id': 'SM1', 'scope': 'series', 'recurrence': []}, by='owner')
-        self.assertIsNone(self.g.writes()[-1][3]['recurrence'])
+        stopped = self.g.writes()[-1][3]['recurrence']
+        self.assertEqual((stopped['range']['type'], stopped['range']['numberOfOccurrences'], stopped['range']['startDate']), ('numbered', 1, '2027-01-04'))
+
+    def test_offset_times_repeat_on_the_local_day(self):
+        # 06:00 Bangkok on Monday is 23:00 UTC on Sunday: the pattern must count in Bangkok.
+        graph.calendar_create_event(self.g, {'title': 'Run', 'start': '2027-01-04T06:00:00+07:00', 'end': '2027-01-04T07:00:00+07:00',
+                                             'time_zone': 'Asia/Bangkok', 'recurrence': ['RRULE:FREQ=WEEKLY']}, by='owner')
+        body = self.g.writes()[-1][3]
+        self.assertEqual(body['start'], {'dateTime': '2027-01-04T06:00:00', 'timeZone': 'Asia/Bangkok'})
+        self.assertEqual((body['recurrence']['pattern']['daysOfWeek'], body['recurrence']['range']['startDate']), (['monday'], '2027-01-04'))
+        with self.assertRaises(graph.BadArgs):
+            graph.calendar_create_event(self.g, {'title': 'Run', 'start': '2027-01-04T06:00:00+07:00', 'end': '2027-01-04T07:00:00+07:00',
+                                                 'recurrence': ['RRULE:FREQ=WEEKLY']})
 
     def test_series_to_tuesday_moves_its_weekdays(self):
         graph.calendar_update_event(self.g, {'id': 'OC1', 'scope': 'series', 'shift_start_minutes': 1440, 'shift_end_minutes': 1440}, by='owner')
