@@ -92,11 +92,9 @@ class SeriesShift(unittest.TestCase):
         before = copy.deepcopy(self.fake.master)
         cases = [
             dict(id='ONE', scope='series', shift_start_minutes=30, shift_end_minutes=30),       # not repeating
-            dict(id='OC1', scope='series', shift_start_minutes=-660, shift_end_minutes=-660),   # to Sunday
-            dict(id='OC1', scope='series', shift_start_minutes=840, shift_end_minutes=840),     # past midnight
             dict(id='OC1', scope='series', shift_start_minutes=60),                             # ends before start
             dict(id='OC1', scope='series'),
-            dict(id='OC1', scope='series', shift_start_minutes=5000),
+            dict(id='OC1', scope='series', shift_start_minutes=20000),                          # over a week
             dict(id='OC1', scope='series', shift_start_minutes=True),
             dict(id='OC1', scope='series', end='2026-11-02T11:00:00Z', shift_start_minutes=5),
             dict(id='OC1', scope='all', title='x'),

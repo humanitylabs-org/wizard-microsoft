@@ -85,7 +85,7 @@ class Details(unittest.TestCase):
         for tool in ('calendar_create_event', 'calendar_update_event'):
             for key in ('busy', 'visibility', 'reminders', 'add_meet', 'end_time_zone'):
                 self.assertIn(key, schemas[tool]['properties'])
-        self.assertEqual(graph.FEATURES, ['busy', 'visibility', 'reminders', 'reminders_one', 'meet'])
+        self.assertEqual(graph.FEATURES, ['busy', 'visibility', 'reminders', 'reminders_one', 'meet', 'recurrence', 'series_move_day'])
         self.assertNotIn('color', graph.FEATURES)
 
 

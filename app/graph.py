@@ -533,7 +533,7 @@ def _time(args, name, required):
 # Contract 1.9 (wizard-calendar#111): Busy / Free, visibility, the event's reminder and a Teams (online) meeting.
 # Outlook keeps one reminder per event, so `reminders` takes at most one time here (feature reminders_one).
 # end_time_zone is accepted but not listed: events here read back in UTC, so Calendar keeps its own zone for them.
-FEATURES = ['busy', 'visibility', 'reminders', 'reminders_one', 'meet']
+FEATURES = ['busy', 'visibility', 'reminders', 'reminders_one', 'meet', 'recurrence', 'series_move_day']
 VISIBILITY = {'default': 'normal', 'public': 'normal', 'private': 'private'}
 
 
@@ -586,6 +586,105 @@ def _with_meeting(call, base, body):
     return body
 
 
+# Contract 1.10 (wizard-calendar#111): `recurrence` is one RRULE (RFC 5545), written as Graph's patternedRecurrence:
+# DAILY, WEEKLY (BYDAY), MONTHLY (a day of the month, or one weekday of the month: 2TU, -1FR), YEARLY, each with
+# INTERVAL and COUNT or UNTIL. The pattern counts in the event's own start zone. Checked part by part (no nested regexes
+# on caller text).
+RRULE_FREQ = ('DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY')
+RRULE_DAYS = ('MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU')
+GRAPH_DAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')
+WEEK_INDEX = {'1': 'first', '2': 'second', '3': 'third', '4': 'fourth', '-1': 'last'}
+RRULE_KEYS = ('FREQ', 'INTERVAL', 'COUNT', 'UNTIL', 'BYDAY', 'BYMONTHDAY', 'BYMONTH', 'WKST')
+
+
+def _rrule(rule):
+    bad = BadArgs('recurrence must be one RRULE, e.g. RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR;UNTIL=20270101.')
+    if not isinstance(rule, str) or len(rule) > 300 or not rule.startswith('RRULE:'):
+        raise bad
+    parts = {}
+    for item in rule[6:].split(';'):
+        key, _, value = item.partition('=')
+        if key not in RRULE_KEYS or not value or key in parts:
+            raise bad
+        parts[key] = value
+    if parts.get('FREQ') not in RRULE_FREQ or 'COUNT' in parts and 'UNTIL' in parts:
+        raise bad
+    for key, limit in (('INTERVAL', 99), ('COUNT', 999), ('BYMONTHDAY', 31), ('BYMONTH', 12)):
+        if key in parts and (not parts[key].isdigit() or not 1 <= int(parts[key]) <= limit):
+            raise bad
+    for code in parts.get('BYDAY', '').split(',') if 'BYDAY' in parts else []:
+        if code[-2:] not in RRULE_DAYS or code[:-2].lstrip('+') not in ('',) + tuple(WEEK_INDEX):
+            raise bad
+    until = parts.get('UNTIL', '')
+    if until and not (len(until) == 8 and until.isdigit()) and not (len(until) == 16 and until[:8].isdigit() and until[8] == 'T'
+                                                                    and until[9:15].isdigit() and until[15] == 'Z'):
+        raise bad
+    if parts.get('WKST', 'MO') not in RRULE_DAYS:
+        raise bad
+    return parts
+
+
+def _local_date(until, zone):
+    """UNTIL as a date in the event's zone (a UTC time for timed events; Graph's endDate is a date)."""
+    if len(until) == 8:
+        return datetime.date(int(until[:4]), int(until[4:6]), int(until[6:8]))
+    moment = datetime.datetime.strptime(until, '%Y%m%dT%H%M%SZ').replace(tzinfo=datetime.timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+        moment = moment.astimezone(ZoneInfo(zone))
+    except (ImportError, KeyError, ValueError):
+        pass  # a Windows zone name: the UTC date
+    return moment.date()
+
+
+def _pattern(rule, start):
+    """Graph's {pattern, range} for one RRULE, starting on the event's own start day (`start` is Graph's start)."""
+    parts = _rrule(rule)
+    day = datetime.date.fromisoformat(str(start['dateTime'])[:10])
+    zone = start.get('timeZone') or 'UTC'
+    interval = int(parts.get('INTERVAL', '1'))
+    codes = parts['BYDAY'].split(',') if 'BYDAY' in parts else []
+    plain = [c for c in codes if len(c) == 2]
+    freq = parts['FREQ']
+    if freq == 'DAILY' and not codes:
+        pattern = {'type': 'daily', 'interval': interval}
+    elif freq == 'WEEKLY' and len(plain) == len(codes):
+        pattern = {'type': 'weekly', 'interval': interval, 'daysOfWeek': [GRAPH_DAYS[RRULE_DAYS.index(c)] for c in plain or [RRULE_DAYS[day.weekday()]]],
+                   'firstDayOfWeek': GRAPH_DAYS[RRULE_DAYS.index(parts.get('WKST', 'MO'))]}
+    elif freq in ('MONTHLY', 'YEARLY') and len(codes) == 1 and not plain and 'BYMONTHDAY' not in parts:
+        pattern = {'type': 'relativeMonthly' if freq == 'MONTHLY' else 'relativeYearly', 'interval': interval,
+                   'daysOfWeek': [GRAPH_DAYS[RRULE_DAYS.index(codes[0][-2:])]], 'index': WEEK_INDEX[codes[0][:-2].lstrip('+')]}
+        if freq == 'YEARLY':
+            pattern['month'] = int(parts.get('BYMONTH', day.month))
+    elif freq in ('MONTHLY', 'YEARLY') and not codes:
+        pattern = {'type': 'absoluteMonthly' if freq == 'MONTHLY' else 'absoluteYearly', 'interval': interval,
+                   'dayOfMonth': int(parts.get('BYMONTHDAY', day.day))}
+        if freq == 'YEARLY':
+            pattern['month'] = int(parts.get('BYMONTH', day.month))
+    else:
+        raise BadArgs('Outlook can\'t keep that repeat: use every N days, weeks on chosen weekdays, months or years.')
+    rng = {'type': 'noEnd', 'startDate': day.isoformat(), 'recurrenceTimeZone': zone}
+    if 'COUNT' in parts:
+        rng.update(type='numbered', numberOfOccurrences=int(parts['COUNT']))
+    elif 'UNTIL' in parts:
+        end = _local_date(parts['UNTIL'], zone)
+        if end < day:
+            raise BadArgs('The repeat ends before it starts.')
+        rng.update(type='endDate', endDate=end.isoformat())
+    return {'pattern': pattern, 'range': rng}
+
+
+def _recurrence_arg(args):
+    value = args.get('recurrence')
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) > 1:
+        raise BadArgs('recurrence must be a list with one RRULE, or [] to stop repeating.')
+    for rule in value:
+        _rrule(rule)
+    return value
+
+
 def _event_body(args, creating):
     body = {}
     if creating or args.get('title') is not None:
@@ -631,15 +730,21 @@ def calendar_list_events(call, args):
 def calendar_create_event(call, args, by=None):
     """`by` is who asked ("agent" or "owner", set by the service, never by the caller's arguments)."""
     base, calendar = _base(args)
-    created = call('POST', f'{base}/events', None, _mark(_with_meeting(call, base, _event_body(args, True)), by), UTC)
+    body = _event_body(args, True)
+    rule = _recurrence_arg(args)
+    if rule:
+        body['recurrence'] = _pattern(rule[0], body['start'])
+    created = call('POST', f'{base}/events', None, _mark(_with_meeting(call, base, body), by), UTC)
     return {'created': True, 'event': _event(_stamped(created, by), calendar)}
 
 
 # Moving a whole series (contract 1.5): `scope: series` with `shift_start_minutes` / `shift_end_minutes` moves the series
 # master's start and end by that many minutes of wall time in the series' own time zone, so every repeat moves the same
-# amount. Same day only: the recurrence pattern (e.g. every Monday) is not rewritten, so a shift that changes the series'
-# start date is refused. Occurrences changed one by one (exceptions) keep their own times.
-MAX_SHIFT = 1439
+# amount. Up to a week either way (contract 1.11): a move to another day takes a weekly pattern's weekdays along (every
+# Monday -> every Tuesday); a pattern on set dates of the month or year refuses it. An all-day series moves by whole
+# days. Occurrences changed one by one (exceptions) keep their own times. With `recurrence` (contract 1.10) the series
+# gets a new pattern ([] stops it repeating).
+MAX_SHIFT = 10080
 ZONE_NAME = r'[A-Za-z0-9 _+\-/().,:]{1,100}'
 
 
@@ -669,10 +774,27 @@ def _wall(when):
     return datetime.datetime.fromisoformat(stamp[:19])
 
 
+def _moved_pattern(recurrence, days):
+    """The series' pattern moved `days` days: weekly weekdays and the range's dates move along."""
+    if not isinstance(recurrence, dict) or not days:
+        return None
+    pattern, rng = dict(recurrence.get('pattern') or {}), dict(recurrence.get('range') or {})
+    if pattern.get('type') == 'weekly':
+        names = [d for d in pattern.get('daysOfWeek') or [] if d in GRAPH_DAYS]
+        pattern['daysOfWeek'] = [GRAPH_DAYS[(GRAPH_DAYS.index(d) + days) % 7] for d in names]
+    elif pattern.get('type') != 'daily':
+        raise BadArgs('This series repeats on set dates; move it to another day in Outlook.')
+    for key in ('startDate', 'endDate'):
+        if re.fullmatch(DATE, str(rng.get(key) or '')) and rng[key] != '0001-01-01':
+            rng[key] = (datetime.date.fromisoformat(rng[key]) + datetime.timedelta(days=days)).isoformat()
+    return {'pattern': pattern, 'range': rng}
+
+
 def _update_series(call, calendar, event, args, by):
     start_by, end_by = _shift_arg(args, 'shift_start_minutes'), _shift_arg(args, 'shift_end_minutes')
-    if not start_by and not end_by:
-        raise BadArgs('Nothing to change: give shift_start_minutes and/or shift_end_minutes.')
+    rule = _recurrence_arg(args)
+    if not start_by and not end_by and rule is None:
+        raise BadArgs('Nothing to change: give shift_start_minutes and/or shift_end_minutes, or recurrence.')
     if any(args.get(name) is not None for name in ('start', 'end')):
         raise BadArgs('With scope series, move the series with shift_start_minutes / shift_end_minutes, not start / end.')
     extra = _event_body({k: v for k, v in args.items() if k not in ('start', 'end', 'time_zone', 'end_time_zone')}, False) \
@@ -682,9 +804,10 @@ def _update_series(call, calendar, event, args, by):
     if not master_id:
         raise BadArgs('This event does not repeat; change it without scope series.')
     master_path = f'{GRAPH}/me/events/{ident({"i": master_id}, "i")}'
-    zones = call('GET', master_path, {'$select': 'id,type,isAllDay,originalStartTimeZone,originalEndTimeZone'}, None, UTC)
-    if zones.get('isAllDay'):
-        raise BadArgs('All-day series move in Outlook.')
+    zones = call('GET', master_path, {'$select': 'id,type,isAllDay,originalStartTimeZone,originalEndTimeZone,recurrence'}, None, UTC)
+    all_day = bool(zones.get('isAllDay'))
+    if all_day and (start_by % 1440 or end_by % 1440):
+        raise BadArgs('An all-day series moves by whole days.')
     start_zone = _series_zone(zones.get('originalStartTimeZone'))
     end_zone = _series_zone(zones.get('originalEndTimeZone') or start_zone)
     # Read the series' times in its own zone, so the shift is wall time there (10:00 every Monday stays 10:00 local
@@ -696,12 +819,17 @@ def _update_series(call, calendar, event, args, by):
         current_end = call('GET', master_path, {'$select': 'id,end'}, None, {'Prefer': f'outlook.timezone="{end_zone}"'})
         end = _wall(current_end.get('end'))
     new_start, new_end = start + datetime.timedelta(minutes=start_by), end + datetime.timedelta(minutes=end_by)
-    if new_start.date() != start.date():
-        raise BadArgs('Moving every repeat to another day is not possible here (the repeat pattern stays); change the series in Outlook.')
     if end_zone == start_zone and new_end <= new_start:
         raise BadArgs('The series would end before it starts.')
-    body = {**extra, 'start': {'dateTime': new_start.strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': start_zone},
-            'end': {'dateTime': new_end.strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': end_zone}}
+    body = dict(extra)
+    if start_by or end_by:
+        body.update(start={'dateTime': new_start.strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': start_zone},
+                    end={'dateTime': new_end.strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': end_zone})
+        moved = _moved_pattern(zones.get('recurrence'), (new_start.date() - start.date()).days) if rule is None else None
+        if moved:
+            body['recurrence'] = moved
+    if rule is not None:
+        body['recurrence'] = _pattern(rule[0], {'dateTime': new_start.strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': start_zone}) if rule else None
     updated = call('PATCH', master_path, None, _mark(body, by), UTC)
     return {'updated': True, 'scope': 'series', 'series_id': master_id, 'event': _event(_stamped(updated, by), calendar)}
 
@@ -716,7 +844,23 @@ def calendar_update_event(call, args, by=None):
         return _update_series(call, calendar, event, args, by)
     if any(args.get(name) is not None for name in ('shift_start_minutes', 'shift_end_minutes')):
         raise BadArgs('shift_start_minutes / shift_end_minutes need scope series.')
-    updated = call('PATCH', f'{GRAPH}/me/events/{event}', None, _mark(_with_meeting(call, f'{GRAPH}/me', _event_body(args, False)), by), UTC)
+    rule = _recurrence_arg(args)
+    fields = ('title', 'start', 'end', 'description', 'location', 'attendees', 'busy', 'visibility', 'reminders', 'add_meet', 'color')
+    body = _event_body(args, False) if rule is None or any(args.get(k) is not None for k in fields) else {}
+    if rule is not None:
+        # A single event starts repeating (contract 1.10); a repeat of a series changes its pattern only with scope series.
+        if not rule:
+            raise BadArgs('recurrence [] stops a series: use it with scope series.')
+        item = call('GET', f'{GRAPH}/me/events/{event}', {'$select': 'id,type,originalStartTimeZone'}, None, UTC)
+        if item.get('type') != 'singleInstance':
+            raise BadArgs('This event already repeats: change its repeat with scope series.')
+        start = body.get('start')
+        if not start:
+            zone = _series_zone(item.get('originalStartTimeZone'))
+            start = call('GET', f'{GRAPH}/me/events/{event}', {'$select': 'id,start'}, None, {'Prefer': f'outlook.timezone="{zone}"'}).get('start') or {}
+            start = {'dateTime': str(start.get('dateTime') or '')[:19], 'timeZone': zone}
+        body['recurrence'] = _pattern(rule[0], start)
+    updated = call('PATCH', f'{GRAPH}/me/events/{event}', None, _mark(_with_meeting(call, f'{GRAPH}/me', body), by), UTC)
     return {'updated': True, 'event': _event(_stamped(updated, by), calendar)}
 
 
@@ -792,6 +936,8 @@ _DETAILS = {'busy': {'type': 'boolean', 'description': 'true: Busy (default); fa
             'add_meet': {'type': 'boolean', 'description': 'true: make it an online meeting (Teams, or Skype on personal accounts) with a join link.'},
             'end_time_zone': {'type': 'string', 'description': 'IANA zone of a local end time when it differs from time_zone (e.g. a flight ending in Asia/Tokyo).'}}
 
+_RECUR = {'type': 'array', 'maxItems': 1, 'items': {'type': 'string'},
+          'description': 'One RRULE, e.g. ["RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20270101"]. With scope series it replaces the series\' repeat; [] stops it repeating.'}
 SCHEMAS = [
     ('mail_search', 'Search the owner\'s mail. Returns sender, subject, date, a short preview and unread state per message.' + _UNTRUSTED_NOTE,
      True, _schema([], account=_ACCOUNT, query={'type': 'string', 'description': 'Search words; the provider\'s search syntax works (e.g. from:anna, subject:invoice).'},
@@ -820,15 +966,15 @@ SCHEMAS = [
     ('calendar_create_event', 'Add an event (guests get an invitation). At the owner\'s default (Suggest only) this only saves a suggestion the owner approves in Calendar.',
      False, _schema(['title', 'start', 'end'], account=_ACCOUNT, calendar_id=_CAL, title={'type': 'string'}, start=_TIME, end=_TIME,
                     time_zone={'type': 'string', 'description': 'IANA zone, e.g. Asia/Bangkok, for local times.'},
-                    location={'type': 'string'}, description={'type': 'string'}, attendees=_ADDR, **_DETAILS)),
+                    location={'type': 'string'}, description={'type': 'string'}, attendees=_ADDR, recurrence=_RECUR, **_DETAILS)),
     ('calendar_update_event', 'Change an event (only the fields you pass; guests are told). At the owner\'s default (Suggest only) this only saves a suggestion the owner approves in Calendar.',
      False, _schema(['id'], account=_ACCOUNT, calendar_id=_CAL, id={'type': 'string'}, title={'type': 'string'}, start=_TIME, end=_TIME,
-                    time_zone={'type': 'string'}, location={'type': 'string'}, description={'type': 'string'}, attendees=_ADDR, **_DETAILS,
+                    time_zone={'type': 'string'}, location={'type': 'string'}, description={'type': 'string'}, attendees=_ADDR, recurrence=_RECUR, **_DETAILS,
                     scope={'type': 'string', 'enum': ['occurrence', 'series'],
                            'description': 'series: change every repeat of a repeating event (id may be one repeat or its series_id). '
                                           'Move it with shift_start_minutes / shift_end_minutes instead of start / end.'},
                     shift_start_minutes={'type': 'integer', 'minimum': -MAX_SHIFT, 'maximum': MAX_SHIFT,
-                                         'description': 'With scope series: move every repeat\'s start by this many minutes (same day only).'},
+                                         'description': 'With scope series: move every repeat\'s start by this many minutes (up to a week; whole days for all-day; weekdays move along).'},
                     shift_end_minutes={'type': 'integer', 'minimum': -MAX_SHIFT, 'maximum': MAX_SHIFT,
                                        'description': 'With scope series: move every repeat\'s end by this many minutes.'})),
     ('calendar_delete_event', 'Delete an event (guests are told). At the owner\'s default (Suggest only) this only saves a suggestion the owner approves in Calendar.',
