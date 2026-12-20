@@ -95,6 +95,22 @@ Additions in 1.9 (event details, backward compatible; humanitylabs-org/wizard-ca
   kind (Teams on work accounts, Skype on personal ones); Outlook's colours are categories, so `color` is not offered;
   `end_time_zone` is accepted but not listed, since events here read back in UTC.
 
+Additions in 1.10 (repeats written; humanitylabs-org/wizard-calendar#111):
+- `calendar_create_event` and `calendar_update_event` take `recurrence`: a list with one RRULE (FREQ DAILY / WEEKLY /
+  MONTHLY / YEARLY, INTERVAL, BYDAY, BYMONTHDAY, BYMONTH, COUNT or UNTIL, WKST). On create the event repeats; on a
+  single event it starts repeating; with `scope: series` it replaces the series' repeat (`[]` stops it). Listed as
+  feature `recurrence`.
+- Microsoft: written as Graph's patternedRecurrence in the event's own start zone (daily, weekly on weekdays, monthly
+  or yearly on a day or on one weekday of the month such as 2TU / -1FR); UNTIL becomes the last day in that zone. A rule
+  Graph can't hold (BYDAY with DAILY, several numbered weekdays) is refused. A start sent with only an offset is turned
+  into wall time in `time_zone` (a repeat needs a named zone). `[]` keeps only the series' first repeat.
+
+Additions in 1.11 (a series to another day; humanitylabs-org/wizard-calendar#111):
+- With `scope: series`, `shift_start_minutes` / `shift_end_minutes` may move the series up to a week either way, also to
+  another day: a weekly pattern's weekdays and the range's dates move along (every Monday -> every Tuesday). An all-day
+  series moves by whole days. A pattern on set dates of the month or year refuses a day move. Listed as feature
+  `series_move_day`.
+
 Message summary: `id`, `thread_id`, `from` {name, email}, `to[]`, `cc[]`, `subject`, `date` (ISO 8601), `snippet`,
 `unread`, `labels[]`.
 
